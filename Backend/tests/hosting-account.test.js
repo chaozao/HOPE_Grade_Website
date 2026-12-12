@@ -67,6 +67,32 @@ test('Gmail transport normalizes credentials, supports TLS ports, and builds hos
   assert.throws(() => createPasswordMail({}), { code: 'MAIL_CONFIG' });
 });
 
+test('hosted SMTP overrides Gmail, preserves mailbox passwords, and uses the authenticated sender', async () => {
+  let options, message;
+  const env = { SMTP_HOST: 'mail.oikostechnologies.click', SMTP_PORT: '465',
+    SMTP_USER: 'noreply@oikostechnologies.click', SMTP_PASSWORD: ' test mailbox password ',
+    GMAIL_USER: 'old@example.test', GMAIL_APP_PASSWORD: 'old-password', GMAIL_SMTP_PORT: '587',
+    FRONTEND_URL: 'https://oikostechnologies.click/gradebook' };
+  const mail = createPasswordMail(env, config => {
+    options = config;
+    return { verify: async () => true, sendMail: async input => { message = input; } };
+  });
+  await mail.verify();
+  await mail.send('recipient@example.test', 'test-token');
+  assert.equal(options.host, env.SMTP_HOST);
+  assert.equal(options.port, 465);
+  assert.equal(options.secure, true);
+  assert.equal(options.auth.user, env.SMTP_USER);
+  assert.equal(options.auth.pass, env.SMTP_PASSWORD);
+  assert.equal(message.from.address, env.SMTP_USER);
+  assert.match(message.text, /https:\/\/oikostechnologies.click\/gradebook\/reset-password.html\?token=test-token/);
+  for (const key of ['SMTP_HOST', 'SMTP_USER', 'SMTP_PASSWORD']) {
+    const incomplete = { ...env };
+    delete incomplete[key];
+    assert.throws(() => createPasswordMail(incomplete), { code: 'MAIL_CONFIG' });
+  }
+});
+
 function resetFixture({ verifyError, sendError, exists = true } = {}) {
   let lookups = 0, saved = 0, sent = 0;
   const user = { email: 'test@example.test', save: async () => { saved++; } };
@@ -122,5 +148,8 @@ test('mail diagnostics never print provider messages or credentials', t => {
   t.mock.method(console, 'error', (...args) => output.push(args.join(' ')));
   logMailError({ code: 'EAUTH', message: 'secret credentials', response: 'private address' });
   logMailError({ code: 'private address' });
-  assert.deepEqual(output, ['[password-mail] EAUTH', '[password-mail] MAIL_FAILED']);
+  logMailError({ code: 'ESOCKET', originalCode: 'ECONNREFUSED', command: 'CONN', message: 'private details' });
+  logMailError({ code: 'ESOCKET', originalCode: 'private details', command: 'AUTH secret', responseCode: 'secret' });
+  assert.deepEqual(output, ['[password-mail] EAUTH', '[password-mail] MAIL_FAILED',
+    '[password-mail] ESOCKET cause=ECONNREFUSED stage=CONN', '[password-mail] ESOCKET']);
 });
